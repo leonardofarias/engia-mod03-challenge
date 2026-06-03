@@ -29,7 +29,11 @@ export class WorkerController {
         });
 
         this.#events.onRecommend((data) => {
-            if (!this.#alreadyTrained) return
+            console.log('onRecommend event received:', data);
+            if (!this.#alreadyTrained) {
+                console.warn('Model not trained yet, ignoring recommendation request');
+                return;
+            }
 
             this.triggerRecommend(data);
 
@@ -74,6 +78,7 @@ export class WorkerController {
     }
 
     triggerRecommend(user) {
+        console.log('triggerRecommend called with user:', user);
         this.#worker.postMessage({ action: workerEvents.recommend, user });
     }
 }

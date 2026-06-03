@@ -2,13 +2,16 @@ export class UserController {
     #userService;
     #userView;
     #events;
+    #animeService;
     constructor({
         userView,
         userService,
+        animeService,
         events,
     }) {
         this.#userView = userView;
         this.#userService = userService;
+        this.#animeService = animeService;
         this.#events = events;
     }
 
@@ -53,8 +56,12 @@ export class UserController {
 
     async handlePurchaseAdded({ user, product }) {
         const updatedUser = await this.#userService.getUserById(user.id);
+        
+        // Get full anime details from anime service
+        const animeDetails = await this.#animeService.getAnimeById(product.id);
+        
         updatedUser.purchases.push({
-            ...product
+            ...animeDetails || product
         })
 
         await this.#userService.updateUser(updatedUser);
