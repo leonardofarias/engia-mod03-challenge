@@ -1,268 +1,185 @@
 import 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js';
 import { workerEvents } from '../events/constants.js';
+import VectorDatabase from '../service/VectorDatabase.js';
+
 let _globalCtx = {};
-let _model = null
+let _model = null;
+let _vectorDB = new VectorDatabase(); // Vector database for all vectors
+let _userVectorDB = new VectorDatabase(); // Separate DB for user vectors only
 
 const WEIGHTS = {
-    category: 0.4,
-    color: 0.3,
-    price: 0.2,
-    age: 0.1,
+    genre: 0.5,      // Weight for genre (most important)
+    popularity: 0.3, // Weight for popularity
+    rating: 0.2      // Weight for rating
 };
 
+// Normalize continuous values (popularity, rating) to [0, 1] range
+// Formula: norm = (value - min) / (max - min)
+const normalize = (value, min, max) => (value - min) / ((max - min) || 1);
 
-// 🔢 Normalize continuous values (price, age) to 0–1 range
-// Why? Keeps all features balanced so no one dominates training
-// Formula: (val - min) / (max - min)
-// Example: price=129.99, minPrice=39.99, maxPrice=199.99 → 0.56
-const normalize = (value, min, max) => (value - min) / ((max - min) || 1)
+console.log('Anime recommendation worker initialized');
 
-function makeContext(products, users) {
-    const ages = users.map(u => u.age)
-    const prices = products.map(p => p.price)
+function makeContext(animes, users) {
+    const ages = users.map(u => u.age);
+    const popularities = animes.map(a => a.popularity);
+    const ratings = animes.map(a => a.rating);
 
-    const minAge = Math.min(...ages)
-    const maxAge = Math.max(...ages)
+    const minAge = Math.min(...ages);
+    const maxAge = Math.max(...ages);
 
-    const minPrice = Math.min(...prices)
-    const maxPrice = Math.max(...prices)
+    const minPopularity = Math.min(...popularities);
+    const maxPopularity = Math.max(...popularities);
 
-    const colors = [...new Set(products.map(p => p.color))]
-    const categories = [...new Set(products.map(p => p.category))]
+    const minRating = Math.min(...ratings);
+    const maxRating = Math.max(...ratings);
 
-    const colorsIndex = Object.fromEntries(
-        colors.map((color, index) => {
-            return [color, index]
-        }))
-    const categoriesIndex = Object.fromEntries(
-        categories.map((category, index) => {
-            return [category, index]
-        }))
+    const genres = [...new Set(animes.map(a => a.genre))];
+    const genreIndex = Object.fromEntries(
+        genres.map((genre, index) => [genre, index])
+    );
 
-    // Computar a média de idade dos comprados por produto
-    // (ajuda a personalizar)
-    const midAge = (minAge + maxAge) / 2
-    const ageSums = {}
-    const ageCounts = {}
+    // Calculate average age of users who watched each anime
+    const midAge = (minAge + maxAge) / 2;
+    const ageSums = {};
+    const ageCounts = {};
 
     users.forEach(user => {
-        user.purchases.forEach(p => {
-            ageSums[p.name] = (ageSums[p.name] || 0) + user.age
-            ageCounts[p.name] = (ageCounts[p.name] || 0) + 1
-        })
-    })
+        user.purchases.forEach(anime => {
+            ageSums[anime.name] = (ageSums[anime.name] || 0) + user.age;
+            ageCounts[anime.name] = (ageCounts[anime.name] || 0) + 1;
+        });
+    });
 
-    const productAvgAgeNorm = Object.fromEntries(
-        products.map(product => {
-            const avg = ageCounts[product.name] ?
-                ageSums[product.name] / ageCounts[product.name] :
-                midAge
-
-            return [product.name, normalize(avg, minAge, maxAge)]
+    const animeAvgAgeNorm = Object.fromEntries(
+        animes.map(anime => {
+            const avg = ageCounts[anime.name] 
+                ? ageSums[anime.name] / ageCounts[anime.name] 
+                : midAge;
+            return [anime.name, normalize(avg, minAge, maxAge)];
         })
-    )
+    );
 
     return {
-        products,
+        animes,
         users,
-        colorsIndex,
-        categoriesIndex,
-        productAvgAgeNorm,
+        genreIndex,
+        animeAvgAgeNorm,
         minAge,
         maxAge,
-        minPrice,
-        maxPrice,
-        numCategories: categories.length,
-        numColors: colors.length,
-        // price + age + colors + categories
-        dimentions: 2 + categories.length + colors.length
-    }
+        minPopularity,
+        maxPopularity,
+        minRating,
+        maxRating,
+        numGenres: genres.length,
+        // popularity + rating + age + one-hot genres
+        dimensions: 3 + genres.length 
+    };
 }
 
-const oneHotWeighted = (index, length, weight) =>
-    tf.oneHot(index, length).cast('float32').mul(weight)
+const oneHotWeighted = (index, length, weight) => 
+    tf.oneHot(index, length).cast('float32').mul(weight);
 
-function encodeProduct(product, context) {
-    // normalizando dados para ficar de 0 a 1 e
-    // aplicar o peso na recomendação
-    const price = tf.tensor1d([
-        normalize(
-            product.price,
-            context.minPrice,
-            context.maxPrice
-        ) * WEIGHTS.price
-    ])
+function encodeAnime(anime, context) {
+    // Normalize continuous features and apply weights
+    const popularity = tf.tensor1d([
+        normalize(anime.popularity, context.minPopularity, context.maxPopularity) * WEIGHTS.popularity
+    ]);
+
+    const rating = tf.tensor1d([
+        normalize(anime.rating, context.minRating, context.maxRating) * WEIGHTS.rating
+    ]);
 
     const age = tf.tensor1d([
-        (
-            context.productAvgAgeNorm[product.name] ?? 0.5
-        ) * WEIGHTS.age
-    ])
+        (context.animeAvgAgeNorm[anime.name] ?? 0.5) * WEIGHTS.genre // Reuse weight for age
+    ]);
 
-    const category = oneHotWeighted(
-        context.categoriesIndex[product.category],
-        context.numCategories,
-        WEIGHTS.category
-    )
+    const genre = oneHotWeighted(
+        context.genreIndex[anime.genre], 
+        context.numGenres, 
+        WEIGHTS.genre
+    );
 
-    const color = oneHotWeighted(
-        context.colorsIndex[product.color],
-        context.numColors,
-        WEIGHTS.color
-    )
-
-    return tf.concat1d(
-        [price, age, category, color]
-    )
+    return tf.concat1d([popularity, rating, age, genre]);
 }
 
 function encodeUser(user, context) {
     if (user.purchases.length) {
         return tf.stack(
-            user.purchases.map(
-                product => encodeProduct(product, context)
-            )
+            user.purchases.map(anime => encodeAnime(anime, context))
         )
-            .mean(0)
-            .reshape([
-                1,
-                context.dimentions
-            ])
+        .mean(0)
+        .reshape([1, context.dimensions]);
     }
 
-    return tf.concat1d(
-        [
-            tf.zeros([1]), // preço é ignorado,
-            tf.tensor1d([
-                normalize(user.age, context.minAge, context.maxAge)
-                * WEIGHTS.age
-            ]),
-            tf.zeros([context.numCategories]), // categoria ignorada,
-            tf.zeros([context.numColors]), // color ignorada,
-
-        ]
-    ).reshape([1, context.dimentions])
+    // For users without purchases, use only age
+    return tf.concat1d([
+        tf.zeros([1]), // popularity ignored
+        tf.zeros([1]), // rating ignored
+        tf.tensor1d([normalize(user.age, context.minAge, context.maxAge) * WEIGHTS.genre]),
+        tf.zeros([context.numGenres]) // genre ignored
+    ]).reshape([1, context.dimensions]);
 }
 
 function createTrainingData(context) {
-    const inputs = []
-    const labels = []
+    const inputs = [];
+    const labels = [];
+    
     context.users
-        .filter(u => u.purchases.length)
+        .filter(user => user.purchases.length)
         .forEach(user => {
-            const userVector = encodeUser(user, context).dataSync()
-            context.products.forEach(product => {
-                const productVector = encodeProduct(product, context).dataSync()
-
+            const userVector = encodeUser(user, context).dataSync();
+            context.animes.forEach(anime => {
+                const animeVector = encodeAnime(anime, context).dataSync();
+                
                 const label = user.purchases.some(
-                    purchase => purchase.name === product.name ?
-                        1 :
-                        0
-                )
-                // combinar user + product
-                inputs.push([...userVector, ...productVector])
-                labels.push(label)
-
-            })
-        })
+                    purchase => purchase.name === anime.name
+                ) ? 1 : 0;
+                
+                // Combine user and anime vectors
+                inputs.push([...userVector, ...animeVector]);
+                labels.push(label);
+            });
+        });
 
     return {
         xs: tf.tensor2d(inputs),
         ys: tf.tensor2d(labels, [labels.length, 1]),
-        inputDimention: context.dimentions * 2
-        // tamanho = userVector + productVector
-    }
+        inputDimension: context.dimensions * 2
+    };
 }
 
-// ====================================================================
-// 📌 Exemplo de como um usuário é ANTES da codificação
-// ====================================================================
-/*
-const exampleUser = {
-    id: 201,
-    name: 'Rafael Souza',
-    age: 27,
-    purchases: [
-        { id: 8, name: 'Boné Estiloso', category: 'acessórios', price: 39.99, color: 'preto' },
-        { id: 9, name: 'Mochila Executiva', category: 'acessórios', price: 159.99, color: 'cinza' }
-    ]
-};
-*/
-
-// ====================================================================
-// 📌 Após a codificação, o modelo NÃO vê nomes ou palavras.
-// Ele vê um VETOR NUMÉRICO (todos normalizados entre 0–1).
-// Exemplo: [preço_normalizado, idade_normalizada, cat_one_hot..., cor_one_hot...]
-//
-// Suponha categorias = ['acessórios', 'eletrônicos', 'vestuário']
-// Suponha cores      = ['preto', 'cinza', 'azul']
-//
-// Para Rafael (idade 27, categoria: acessórios, cores: preto/cinza),
-// o vetor poderia ficar assim:
-//
-// [
-//   0.45,            // peso do preço normalizado
-//   0.60,            // idade normalizada
-//   1, 0, 0,         // one-hot de categoria (acessórios = ativo)
-//   1, 0, 0          // one-hot de cores (preto e cinza ativos, azul inativo)
-// ]
-//
-// São esses números que vão para a rede neural.
-// ====================================================================
-
-
-
-// ====================================================================
-// 🧠 Configuração e treinamento da rede neural
-// ====================================================================
 async function configureNeuralNetAndTrain(trainData) {
-
-    const model = tf.sequential()
-    // Camada de entrada
-    // - inputShape: Número de features por exemplo de treino (trainData.inputDim)
-    //   Exemplo: Se o vetor produto + usuário = 20 números, então inputDim = 20
-    // - units: 128 neurônios (muitos "olhos" para detectar padrões)
-    // - activation: 'relu' (mantém apenas sinais positivos, ajuda a aprender padrões não-lineares)
-    model.add(
-        tf.layers.dense({
-            inputShape: [trainData.inputDimention],
-            units: 128,
-            activation: 'relu'
-        })
-    )
-    // Camada oculta 1
-    // - 64 neurônios (menos que a primeira camada: começa a comprimir informação)
-    // - activation: 'relu' (ainda extraindo combinações relevantes de features)
-    model.add(
-        tf.layers.dense({
-            units: 64,
-            activation: 'relu'
-        })
-    )
-
-    // Camada oculta 2
-    // - 32 neurônios (mais estreita de novo, destilando as informações mais importantes)
-    //   Exemplo: De muitos sinais, mantém apenas os padrões mais fortes
-    // - activation: 'relu'
-    model.add(
-        tf.layers.dense({
-            units: 32,
-            activation: 'relu'
-        })
-    )
-    // Camada de saída
-    // - 1 neurônio porque vamos retornar apenas uma pontuação de recomendação
-    // - activation: 'sigmoid' comprime o resultado para o intervalo 0–1
-    //   Exemplo: 0.9 = recomendação forte, 0.1 = recomendação fraca
-    model.add(
-        tf.layers.dense({ units: 1, activation: 'sigmoid' })
-    )
+    const model = tf.sequential();
+    
+    // Input layer
+    model.add(tf.layers.dense({
+        inputShape: [trainData.inputDimension],
+        units: 128,
+        activation: 'relu'
+    }));
+    
+    // Hidden layers
+    model.add(tf.layers.dense({
+        units: 64,
+        activation: 'relu'
+    }));
+    
+    model.add(tf.layers.dense({
+        units: 32,
+        activation: 'relu'
+    }));
+    
+    // Output layer
+    model.add(tf.layers.dense({
+        units: 1,
+        activation: 'sigmoid'
+    }));
 
     model.compile({
         optimizer: tf.train.adam(0.01),
         loss: 'binaryCrossentropy',
         metrics: ['accuracy']
-    })
+    });
 
     await model.fit(trainData.xs, trainData.ys, {
         epochs: 100,
@@ -278,87 +195,123 @@ async function configureNeuralNetAndTrain(trainData) {
                 });
             }
         }
-    })
+    });
 
-    return model
+    return model;
 }
+
 async function trainModel({ users }) {
-    console.log('Training model with users:', users);
+    console.log('Training anime recommendation model with users:', users);
     postMessage({ type: workerEvents.progressUpdate, progress: { progress: 1 } });
-    const products = await (await fetch('/data/products.json')).json()
-
-    const context = makeContext(products, users)
-    context.productVectors = products.map(product => {
+    
+    const animes = await (await fetch('/data/animes.json')).json();
+    const context = makeContext(animes, users);
+    
+    // Store anime vectors in vector database
+    _vectorDB.clear();
+    _userVectorDB.clear(); // Clear user DB as well
+    context.animeVectors = animes.map(anime => {
+        const vector = encodeAnime(anime, context).dataSync();
+        const vectorId = _vectorDB.insert(vector, {
+            type: 'anime',
+            name: anime.name,
+            genre: anime.genre,
+            popularity: anime.popularity,
+            rating: anime.rating
+        });
         return {
-            name: product.name,
-            meta: { ...product },
-            vector: encodeProduct(product, context).dataSync()
-        }
-    })
+            name: anime.name,
+            meta: { ...anime },
+            vector: vector,
+            vectorId: vectorId
+        };
+    });
 
-    _globalCtx = context
+    // Store user vectors in SEPARATE vector database for similarity search
+    context.userVectors = users.map(user => {
+        const vector = encodeUser(user, context).dataSync();
+        console.log(`User ${user.name} vector:`, vector);
+        const vectorId = _userVectorDB.insert(vector, {
+            type: 'user',
+            userId: user.id,
+            name: user.name,
+            age: user.age
+        });
+        return {
+            userId: user.id,
+            name: user.name,
+            vector: vector,
+            vectorId: vectorId
+        };
+    });
 
-    const trainData = createTrainingData(context)
-    _model = await configureNeuralNetAndTrain(trainData)
+    console.log('Total anime vectors:', _vectorDB.size());
+    console.log('Total user vectors:', _userVectorDB.size());
+
+    _globalCtx = context;
+    const trainData = createTrainingData(context);
+    _model = await configureNeuralNetAndTrain(trainData);
 
     postMessage({ type: workerEvents.progressUpdate, progress: { progress: 100 } });
     postMessage({ type: workerEvents.trainingComplete });
 }
+
 function recommend({ user }) {
     if (!_model) return;
-    const context = _globalCtx
-    // 1️⃣ Converta o usuário fornecido no vetor de features codificadas
-    //    (preço ignorado, idade normalizada, categorias ignoradas)
-    //    Isso transforma as informações do usuário no mesmo formato numérico
-    //    que foi usado para treinar o modelo.
 
-    const userVector = encodeUser(user, context).dataSync()
+    const context = _globalCtx;
 
-    // Em aplicações reais:
-    //  Armazene todos os vetores de produtos em um banco de dados vetorial (como Postgres, Neo4j ou Pinecone)
-    //  Consulta: Encontre os 200 produtos mais próximos do vetor do usuário
-    //  Execute _model.predict() apenas nesses produtos
+    // 1. Encode the user
+    const userVector = encodeUser(user, context).dataSync();
+    console.log('User vector:', userVector);
 
-    // 2️⃣ Crie pares de entrada: para cada produto, concatene o vetor do usuário
-    //    com o vetor codificado do produto.
-    //    Por quê? O modelo prevê o "score de compatibilidade" para cada par (usuário, produto).
+    // 2. Find similar users using USER vector database similarity search
+    const similarUsers = _userVectorDB.findNearestNeighbors(userVector, 10); // Get more to filter
+    console.log('Similar users found (before filter):', similarUsers);
 
+    // Filter out the current user from similar users
+    const filteredSimilarUsers = similarUsers.filter(u => u.metadata.userId !== user.id);
+    console.log('Similar users found (after filter):', filteredSimilarUsers);
 
-    const inputs = context.productVectors.map(({ vector }) => {
-        return [...userVector, ...vector]
-    })
+    // Take top 3 after filtering
+    const topSimilarUsers = filteredSimilarUsers.slice(0, 3);
+    console.log('Top 3 similar users:', topSimilarUsers);
+    console.log('User vector DB size:', _userVectorDB.size());
+    
+    // 3. Get anime vectors (in a real system, you might filter animes based on similar users' preferences)
+    const inputs = context.animeVectors.map(({ vector }) => {
+        return [...userVector, ...vector];
+    });
 
-    // 3️⃣ Converta todos esses pares (usuário, produto) em um único Tensor.
-    //    Formato: [numProdutos, inputDim]
-    const inputTensor = tf.tensor2d(inputs)
-
-    // 4️⃣ Rode a rede neural treinada em todos os pares (usuário, produto) de uma vez.
-    //    O resultado é uma pontuação para cada produto entre 0 e 1.
-    //    Quanto maior, maior a probabilidade do usuário querer aquele produto.
-    const predictions = _model.predict(inputTensor)
-
-    // 5️⃣ Extraia as pontuações para um array JS normal.
-    const scores = predictions.dataSync()
-    const recommendations = context.productVectors.map((item, index) => {
+    // 4. Create tensor and predict
+    const inputTensor = tf.tensor2d(inputs);
+    const predictions = _model.predict(inputTensor);
+    const scores = predictions.dataSync();
+    
+    // 5. Format recommendations
+    const recommendations = context.animeVectors.map((item, index) => {
         return {
             ...item.meta,
             name: item.name,
-            score: scores[index] // previsão do modelo para este produto
-        }
-    })
+            score: scores[index]
+        };
+    });
 
     const sortedItems = recommendations
         .sort((a, b) => b.score - a.score)
+        .slice(0, 10); // Return top 10 recommendations
 
-    // 8️⃣ Envie a lista ordenada de produtos recomendados
-    //    para a thread principal (a UI pode exibi-los agora).
     postMessage({
         type: workerEvents.recommend,
         user,
-        recommendations: sortedItems
+        recommendations: sortedItems,
+        similarUsers: topSimilarUsers.map(u => ({
+            ...u.metadata,
+            similarity: u.similarity
+        }))
     });
-
 }
+
 const handlers = {
     [workerEvents.trainModel]: trainModel,
     [workerEvents.recommend]: recommend,

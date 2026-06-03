@@ -1,0 +1,107 @@
+[
+    {
+        "id": 1,
+        "name": "Attack on Titan",
+        "genre": "action",
+        "popularity": 95,
+        "rating": 9.0
+    },
+    {
+        "id": 2,
+        "name": "One Piece",
+        "genre": "adventure",
+        "popularity": 98,
+        "rating": 8.9
+    },
+    {
+        "id": 3,
+        "name": "Death Note",
+        "genre": "thriller",
+        "popularity": 92,
+        "rating": 9.0
+    },
+    {
+        "id": 4,
+        "name": "Naruto",
+        "genre": "action",
+        "popularity": 96,
+        "rating": 8.3
+    },
+    {
+        "id": 5,
+        "name": "Fullmetal Alchemist: Brotherhood",
+        "genre": "action",
+        "popularity": 90,
+        "rating": 9.1
+    },
+    {
+        "id": 6,
+        "name": "Demon Slayer",
+        "genre": "action",
+        "popularity": 94,
+        "rating": 8.7
+    },
+    {
+        "id": 7,
+        "name": "My Hero Academia",
+        "genre": "action",
+        "popularity": 91,
+        "rating": 8.4
+    },
+    {
+        "id": 8,
+        "name": "Steins;Gate",
+        "genre": "sci-fi",
+        "popularity": 88,
+        "rating": 9.1
+    },
+    {
+        "id": 9,
+        "name": "Hunter x Hunter",
+        "genre": "adventure",
+        "popularity": 89,
+        "rating": 9.0
+    },
+    {
+        "id": 10,
+        "name": "Code Geass",
+        "genre": "thriller",
+        "popularity": 87,
+        "rating": 8.8
+    },
+    {
+        "id": 11,
+        "name": "Cowboy Bebop",
+        "genre": "sci-fi",
+        "popularity": 85,
+        "rating": 8.9
+    },
+    {
+        "id": 12,
+        "name": "Mob Psycho 100",
+        "genre": "action",
+        "popularity": 86,
+        "rating": 8.6
+    },
+    {
+        "id": 13,
+        "name": "One Punch Man",
+        "genre": "action",
+        "popularity": 93,
+        "rating": 8.8
+    },
+    {
+        "id": 14,
+        "name": "Tokyo Ghoul",
+        "genre": "thriller",
+        "popularity": 84,
+        "rating": 8.0
+    },
+    {
+        "id": 15,
+        "name": "Jujutsu Kaisen",
+        "genre": "action",
+        "popularity": 97,
+        "rating": 8.7
+    }
+]
